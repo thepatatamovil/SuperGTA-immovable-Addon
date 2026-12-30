@@ -876,6 +876,9 @@ do
 			detach()
 			nat("PHYSICS::ACTIVATE_PHYSICS", "h->", job.car)
 			shield[job.car] = now + 1.5
+			-- que no explote solo por rozarlo después
+			local c = state[job.car]
+			if c then c.hits = math.min(c.hits, 2) end
 		end
 		job = nil
 		unfreeze()
@@ -886,11 +889,20 @@ do
 		local fx, fy = nat("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", ped)
 		if not (p and fx) then return end
 		local car = probe(ped, p, {p[1] + fx * 4, p[2] + fy * 4, p[3]}, VEHICLES)
-		if not car or nat("ENTITY::IS_ENTITY_A_VEHICLE", "h->b", car) ~= true then return end
-		if nat("ENTITY::IS_ENTITY_ATTACHED", "h->b", car) == true then return end
+		if not car or nat("ENTITY::IS_ENTITY_A_VEHICLE", "h->b", car) ~= true then
+			vise.log("inamovible: aplastar: no hay ningún coche justo delante")
+			return
+		end
+		if nat("ENTITY::IS_ENTITY_ATTACHED", "h->b", car) == true then
+			vise.log("inamovible: aplastar: ese coche ya está enganchado a algo")
+			return
+		end
 		local s = size(car)
 		-- camiones y autobuses no caben entre las manos
-		if not s or s.hi[1] - s.lo[1] > 3 or s.hi[2] - s.lo[2] > 7 then return end
+		if not s or s.hi[1] - s.lo[1] > 3 or s.hi[2] - s.lo[2] > 7 then
+			vise.log("inamovible: aplastar: ese vehículo es demasiado grande")
+			return
+		end
 		nat("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", car, true, true)
 		calm(car, true)
 		nat("VEHICLE::_SET_VEHICLE_DEFORMATION_SCALE", "h,f32->", car, STIFFNESS)
@@ -1081,7 +1093,7 @@ do
 			picked = point()
 			local list = {}
 			for k, item in ipairs(ITEMS) do
-				list[k] = {text = item.text(), ready = item.ready() == true}
+				list[k] = {text = item.text(), ready = not not item.ready()}
 			end
 			view = {list = list, picked = picked, x = cx, y = cy}
 		else

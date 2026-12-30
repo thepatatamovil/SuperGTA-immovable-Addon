@@ -1,8 +1,8 @@
 {
   "schema": "vise.mod.v1",
-  "id": "immovable",
-  "name": "Immovable",
-  "version": "0.10.0",
+  "id": "inamovible",
+  "name": "Inamovible",
+  "version": "0.10.1",
   "entry": "scripts/main.luau",
   "load_order": 1
 }
