@@ -3,13 +3,13 @@
 -- Quieto es un muro. Andando, empuja y aplasta coches y tumba objetos.
 -- Las personas se caen al chocar con él y se desmiembran al pisarlas.
 -- Solo actúa con los poderes de SuperGTA activados (tecla P).
--- Mantén X (mando: LB + cruceta abajo) para abrir la rueda; mueve el ratón
+-- Mantén Z (mando: LB + cruceta abajo) para abrir la rueda; mueve el ratón
 -- o el stick derecho y suelta para elegir.
 
 -- Ajustes -----------------------------------------------------------------
-local WHEEL_KEY = 0x58      -- X: tecla de la rueda (cámbiala si choca)
+local WHEEL_KEY = 0x5A      -- Z: tecla de la rueda
 local WHEEL_PAD = {"LB", "DPAD_DOWN"}
-local MOUSE_SENS = 1.0      -- cuánto avanza la selección con el ratón
+local AIM_DEGREES = 4       -- grados de giro de cámara para llegar al borde de la rueda
 local THROW_SPEED = 22      -- m/s al lanzar un coche
 local EXPLODE_AT = 12       -- golpes que aguanta un coche antes de explotar
 local CRUSH_EVERY = 0.7     -- segundos entre aplastamientos del mismo coche
@@ -817,6 +817,22 @@ do
 		skel_spine3 = {{0, 0, 0}, {0, 0, -6}},
 	}
 	local job, wanted = nil, false
+	local DICT, CLIP = "inamovible_aplastar", "aplastar"
+
+	-- true en cuanto el clip está sonando en el personaje
+	local function play_clip(ped)
+		if not vise.anim then return false end
+		local ok, loaded = pcall(vise.anim.has_dict_loaded, DICT)
+		if not (ok and loaded == true) then
+			pcall(vise.anim.request_dict, DICT)
+			return false
+		end
+		local done, r = pcall(vise.anim.play, ped, DICT, CLIP, {upper_body = true, secondary = true,
+			loop = false, hold_last_frame = true, blend_in = 0.15, blend_out = 0.25, auto_request = true})
+		local good = done and type(r) == "table" and r.status ~= "unavailable"
+		vise.log("inamovible: animación de aplastar: " .. (good and tostring(r.status) or tostring(r)))
+		return good
+	end
 
 	local function quat(x, y, z)
 		local hx, hy, hz = math.rad(x) / 2, math.rad(y) / 2, math.rad(z) / 2
@@ -855,6 +871,7 @@ do
 			if queue[i].car == job.car then table.remove(queue, i) end
 		end
 		if press and press.car == job.car then end_dent() end
+		if job.clip and exists(job.ped) then pcall(vise.anim.stop, job.ped, DICT, CLIP, 0.25) end
 		if exists(job.car) then
 			detach()
 			nat("PHYSICS::ACTIVATE_PHYSICS", "h->", job.car)
@@ -878,7 +895,7 @@ do
 		calm(car, true)
 		nat("VEHICLE::_SET_VEHICLE_DEFORMATION_SCALE", "h,f32->", car, STIFFNESS)
 		-- la parte trasera queda delante de él, a la altura del pecho
-		job = {car = car, ped = ped, s = s, t = 0, beat = 0,
+		job = {car = car, ped = ped, s = s, t = 0, beat = 0, wait = 0,
 			y = 0.35 - s.lo[2], z = 0.25 - (s.lo[3] + 0.42 * (s.hi[3] - s.lo[3]))}
 		state[car] = state[car] or {hits = 0, last = now, car = true}
 		step("coger un coche entre las manos")
@@ -927,6 +944,12 @@ do
 
 		freeze(ped)
 		prepare_press(coords(ped))
+		-- el reloj empieza con la animación; si en 1 s no carga, se sigue sin ella
+		if not job.clip and job.wait < 1 then
+			job.clip = play_clip(ped)
+			job.wait += dt
+			if not job.clip then return true end
+		end
 		job.t += dt
 		local beat = math.floor(job.t / BEAT)
 		if beat >= SQUEEZES then
@@ -938,7 +961,8 @@ do
 		local from, to = beat / SQUEEZES * 0.6, (beat + 1) / SQUEEZES
 		local e = u < 0.55 and (u / 0.55) ^ 3 or 1 - math.max(0, u - 0.75) / 0.25 * (1 - (0.6 * to - from) / (to - from))
 		local tremble = (u > 0.55 and u < 0.75) and math.sin(job.t * 60) * 0.03 or 0
-		pose(ped, math.clamp(from + (to - from) * e + tremble, 0, 1))
+		-- sin el .zcd: la pose aproximada de antes
+		if not job.clip then pose(ped, math.clamp(from + (to - from) * e + tremble, 0, 1)) end
 
 		if u >= 0.55 and job.beat <= beat then
 			job.beat = beat + 1
@@ -958,12 +982,28 @@ end
 -- Para añadir una acción: una fila más en ITEMS (texto, disponible, hacer)
 local Rueda = {}
 do
-	local LOOK_X, LOOK_Y = 0xA987235F, 0xD2047988  -- INPUT_LOOK_LR / UD
-	-- acciones del juego que se anulan con la rueda abierta
-	local BLOCK = {0x07CE1E61, 0xF84FA74F, 0xB2F377E8, 0xD9D0E1C0, 0x8FFC75D6,
-		0xAC4BD4F1, 0x972F8D1E, 0x4D8FB4C1, 0xFDA83190}
-	local open, cx, cy, picked = false, 0, 0, nil
+	-- Todo lo que el juego no debe hacer con la rueda abierta.
+	-- La mirada no está en la lista: con ella se apunta.
+	local BLOCK = {0x4CF871D0, 0x0F39B3D4, 0x972F8D1E, 0xE8342FF2, 0x580C4473, 0xF1301666,
+		0xAC4BD4F1, 0x8FFC75D6, 0xCEFD9220, 0x07CE1E61, 0xF84FA74F, 0xB2F377E8, 0xE30CD707,
+		0xDE794E3E, 0xDB096B85, 0x06052D11, 0x7DCA9C75, 0xB73BCA77, 0xF19BE385, 0x9469BE68,
+		0xCEE12B50, 0xD0842EDF, 0xF78D7337, 0x7F8D09B8, 0x9959A6F0, 0xF8982F00, 0xF63A17F9,
+		0x26A18F47, 0x09A92B8B, 0xF6BB7378, 0x424BD2D2, 0xFEFAB9B4, 0x4D8FB4C1, 0xFDA83190,
+		0xD9D0E1C0}
+	for _, name in ipairs({"PHONE", "MAP", "OPEN_WHEEL_MENU", "CHARACTER_WHEEL", "NEXT_WEAPON",
+		"PREV_WEAPON", "SELECT_NEXT_WEAPON", "SELECT_PREV_WEAPON", "TOGGLE_HOLSTER", "MELEE_ATTACK",
+		"MELEE_ATTACK_LIGHT", "MELEE_ATTACK_HEAVY", "ATTACK", "ATTACK2", "AIM", "ENTER", "JUMP",
+		"RELOAD", "COVER", "DUCK", "SPRINT", "CONTEXT", "SPECIAL_ABILITY", "MOVE_LR", "MOVE_UD",
+		"LOOK_BEHIND", "NEXT_CAMERA"}) do
+		table.insert(BLOCK, vise.joaat("INPUT_" .. name))
+	end
+	local open, picked, shut_at = false, nil, -9
+	local cx, cy, last, in_degrees = 0, 0, nil, false
 	local ctx = {}
+
+	local function block()
+		for _, h in ipairs(BLOCK) do nat("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, h, true) end
+	end
 
 	local ITEMS = {
 		{text = function() return Aplastar.busy() and "Soltar coche" or "Aplastar coche" end,
@@ -1000,15 +1040,20 @@ do
 		if e and nat("ENTITY::IS_ENTITY_A_VEHICLE", "h->b", e) == true then return e end
 	end
 
+	-- El ratón y el stick derecho giran la cámara: ese giro mueve el punto
 	local function point()
-		cx += (nat("PAD::GET_CONTROL_NORMAL", "i32,u32->f32", 0, LOOK_X) or 0) * MOUSE_SENS
-		cy += (nat("PAD::GET_CONTROL_NORMAL", "i32,u32->f32", 0, LOOK_Y) or 0) * MOUSE_SENS
-		-- stick derecho, o flechas del teclado: apuntan directamente
-		local i = vise.input
-		local x, y = i.pad_axis("RX"), -i.pad_axis("RY")
-		if i.is_down(0x25) then x = -1 elseif i.is_down(0x27) then x = 1 end
-		if i.is_down(0x26) then y = -1 elseif i.is_down(0x28) then y = 1 end
-		if x * x + y * y > 0.25 then cx, cy = x, y end
+		local pitch, _, yaw = nat("CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+		if pitch then
+			if math.abs(yaw) > 3.2 or math.abs(pitch) > 1.6 then in_degrees = true end
+			if last then
+				local k = in_degrees and 1 or 180 / math.pi
+				local full = in_degrees and 360 or 2 * math.pi
+				local dy = (yaw - last[2] + full / 2) % full - full / 2
+				cx -= dy * k / AIM_DEGREES
+				cy -= (pitch - last[1]) * k / AIM_DEGREES
+			end
+			last = {pitch, yaw}
+		end
 		local l = math.sqrt(cx * cx + cy * cy)
 		if l > 1 then cx, cy = cx / l, cy / l end
 		if l < 0.35 then return nil end
@@ -1022,15 +1067,16 @@ do
 	function Rueda.tick(ped)
 		local down = held()
 		if down and not open then
-			open, cx, cy, picked = true, 0, 0, nil
+			open, cx, cy, picked, last = true, 0, 0, nil, nil
 			ctx = {ped = ped}
 			ctx.free = enabled and powered(ped) and not flying(ped)
 				and nat("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", ped, true) ~= true
 			ctx.near = car_ahead(ped, 4)
 			ctx.target = car_ahead(ped, 25)
 		end
+		-- se sigue bloqueando un momento después de cerrar
+		if open or now - shut_at < 0.3 then block() end
 		if not open then return end
-		for _, h in ipairs(BLOCK) do nat("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, h, false) end
 		if down then
 			picked = point()
 			local list = {}
@@ -1039,7 +1085,7 @@ do
 			end
 			view = {list = list, picked = picked, x = cx, y = cy}
 		else
-			open, view = false, nil
+			open, view, shut_at = false, nil, now
 			local item = picked and ITEMS[picked]
 			if item and item.ready() then
 				vise.log("inamovible: rueda: " .. item.text())
