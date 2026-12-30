@@ -33,50 +33,56 @@ local state = S.state
 local Aplastar = {}
 do
 	local SQUEEZES, BEAT = 6, 0.8 -- apretones y segundos que dura cada uno
-	-- Grados que se suman a cada hueso: {brazos abiertos, brazos cerrados}
-	-- Ajusta aquí: el 2.º número abre/cierra, el 3.º sube el brazo o dobla el codo
-	local POSE = {
-		skel_l_upperarm = {{0, 30, 62}, {0, -8, 62}},
-		skel_r_upperarm = {{0, -30, 62}, {0, 8, 62}},
-		skel_l_forearm = {{0, 0, 30}, {0, 0, 50}},
-		skel_r_forearm = {{0, 0, 30}, {0, 0, 50}},
-		skel_spine3 = {{0, 0, 0}, {0, 0, -6}},
-	}
-	local job, wanted = nil, false
-	local DICT, CLIP = "inamovible_aplastar", "aplastar"
-
-	-- true en cuanto el clip está sonando en el personaje
-	local function play_clip(ped)
-		if not vise.anim then return false end
-		local ok, loaded = pcall(vise.anim.has_dict_loaded, DICT)
-		if not (ok and loaded == true) then
-			pcall(vise.anim.request_dict, DICT)
-			return false
-		end
-		local done, r = pcall(vise.anim.play, ped, DICT, CLIP, {upper_body = true, secondary = true,
-			loop = false, hold_last_frame = true, blend_in = 0.15, blend_out = 0.25, auto_request = true})
-		local good = done and type(r) == "table" and r.status ~= "unavailable"
-		vise.log("inamovible: animación de aplastar: " .. (good and tostring(r.status) or tostring(r)))
-		return good
+	-- Pose local basada en el eje anatómico verificado por VISE:
+	-- el brazo nace hacia +X, Y negativo lo eleva hacia delante y el codo
+	-- flexiona alrededor de -Z. No se usa el clip .zcd antiguo: su espejo
+	-- de cuaterniones hacía girar la cadena del brazo y podía voltear el ped.
+	local function quat_axis(x, y, z, degrees)
+		local h = math.rad(degrees) * 0.5
+		local s = math.sin(h)
+		return {x = x * s, y = y * s, z = z * s, w = math.cos(h)}
 	end
 
-	local function quat(x, y, z)
-		local hx, hy, hz = math.rad(x) / 2, math.rad(y) / 2, math.rad(z) / 2
-		local cx, sx, cy, sy, cz, sz = math.cos(hx), math.sin(hx), math.cos(hy), math.sin(hy), math.cos(hz), math.sin(hz)
-		return {x = sx * cy * cz - cx * sy * sz, y = cx * sy * cz + sx * cy * sz,
-			z = cx * cy * sz - sx * sy * cz, w = cx * cy * cz + sx * sy * sz}
+	local function qmul(a, b)
+		return {
+			x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+			y = a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+			z = a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+			w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+		}
+	end
+
+	-- Reflexión correcta de un cuaternión al pasar del brazo derecho al
+	-- izquierdo (plano sagital): (x, -y, -z, w).
+	local function mirror(q)
+		return {x = q.x, y = -q.y, z = -q.z, w = q.w}
+	end
+
+	local function smooth(k)
+		k = math.clamp(k, 0, 1)
+		return k * k * (3 - 2 * k)
 	end
 
 	local function pose(ped, k)
-		if not (vise.anim and vise.anim.pose) then return end
-		local set = {}
-		for bone, r in pairs(POSE) do
-			local a, b = r[1], r[2]
-			set[bone] = {rot = quat(a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k)}
-		end
+		if not (vise.anim and vise.anim.pose and vise.anim.pose.set_many) then return end
+		-- Hombros adelantados y elevados; el codo se flexiona durante el
+		-- esfuerzo. La muñeca conserva una orientación natural, sin torsión.
+		local upper_r = qmul(quat_axis(0, 1, 0, -72), quat_axis(0, 0, 1, 34 - 26 * k))
+		local fore_r = qmul(quat_axis(1, 0, 0, 7), quat_axis(0, 0, 1, -40 - 25 * k))
+		local hand_r = quat_axis(1, 0, 0, -90)
+		local upper_l, fore_l, hand_l = mirror(upper_r), mirror(fore_r), mirror(hand_r)
+		local set = {
+			skel_r_upperarm = {rot = upper_r},
+			skel_r_forearm = {rot = fore_r},
+			skel_r_hand = {rot = hand_r},
+			skel_l_upperarm = {rot = upper_l},
+			skel_l_forearm = {rot = fore_l},
+			skel_l_hand = {rot = hand_l},
+		}
 		local ok, sent = pcall(vise.anim.pose.set_many, ped, set, {additive = true, weight = 1, ttl = 200})
 		if not (ok and sent) then step("el juego rechazó la pose de aplastar") end
 	end
+	local job, wanted = nil, false
 
 	local function attach()
 		collision(job.car, false)
@@ -97,7 +103,6 @@ do
 			if queue[i].car == job.car then table.remove(queue, i) end
 		end
 		if S.press and S.press.car == job.car then end_dent() end
-		if job.clip and exists(job.ped) then pcall(vise.anim.stop, job.ped, DICT, CLIP, 0.25) end
 		if exists(job.car) then
 			detach()
 			nat("PHYSICS::ACTIVATE_PHYSICS", "h->", job.car)
@@ -133,7 +138,7 @@ do
 		calm(car, true)
 		nat("VEHICLE::_SET_VEHICLE_DEFORMATION_SCALE", "h,f32->", car, STIFFNESS)
 		-- la parte trasera queda delante de él, a la altura del pecho
-		job = {car = car, ped = ped, s = s, t = 0, beat = 0, wait = 0,
+		job = {car = car, ped = ped, s = s, t = 0, beat = 0,
 			y = 0.35 - s.lo[2], z = 0.25 - (s.lo[3] + 0.42 * (s.hi[3] - s.lo[3]))}
 		state[car] = state[car] or {hits = 0, last = S.now, car = true}
 		step("coger un coche entre las manos")
@@ -182,12 +187,6 @@ do
 
 		freeze(ped)
 		prepare_press(coords(ped))
-		-- el reloj empieza con la animación; si en 1 s no carga, se sigue sin ella
-		if not job.clip and job.wait < 1 then
-			job.clip = play_clip(ped)
-			job.wait += dt
-			if not job.clip then return true end
-		end
 		job.t += dt
 		local beat = math.floor(job.t / BEAT)
 		if beat >= SQUEEZES then
@@ -197,10 +196,22 @@ do
 		-- cada apretón cierra un poco más que el anterior
 		local u = job.t / BEAT - beat
 		local from, to = beat / SQUEEZES * 0.6, (beat + 1) / SQUEEZES
-		local e = u < 0.55 and (u / 0.55) ^ 3 or 1 - math.max(0, u - 0.75) / 0.25 * (1 - (0.6 * to - from) / (to - from))
-		local tremble = (u > 0.55 and u < 0.75) and math.sin(job.t * 60) * 0.03 or 0
-		-- sin el .zcd: la pose aproximada de antes
-		if not job.clip then pose(ped, math.clamp(from + (to - from) * e + tremble, 0, 1)) end
+		-- 12% de anticipación, cierre progresivo, compresión y retroceso.
+		local close
+		if u < 0.12 then
+			close = 0
+		elseif u < 0.58 then
+			close = smooth((u - 0.12) / 0.46)
+		elseif u < 0.76 then
+			close = 1
+		else
+			close = 1 - smooth((u - 0.76) / 0.24)
+		end
+		local tremble = (u > 0.58 and u < 0.76) and math.sin(job.t * 58) * 0.018 or 0
+		-- La amplitud base crece entre apretones, pero cada uno recupera
+		-- parcialmente la postura antes de iniciar el siguiente.
+		local amount = math.clamp(from + (to - from) * close + tremble, 0, 1)
+		pose(ped, amount)
 
 		if u >= 0.55 and job.beat <= beat then
 			job.beat = beat + 1
